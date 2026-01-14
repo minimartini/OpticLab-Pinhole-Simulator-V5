@@ -1,0 +1,7 @@
+{
+  "name": "OpticLab: Advanced Pinhole Simulator v5",
+  "description": "An accurate scientific simulator for pinhole photography and diffractive optics. Simulate various apertures, calculate optimal parameters, and visualize results with real-time convolution.",
+  "requestFramePermissions": [
+    "clipboard-read"
+  ]
+}
