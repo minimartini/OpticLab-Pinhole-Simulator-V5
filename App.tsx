@@ -245,25 +245,19 @@ const App: React.FC = () => {
           if (e.data.type === 'progress') {
               setProgress(e.data);
           } else if (e.data.success) {
-              const bmp = e.data.processed as ImageBitmap;
+              // Handle ArrayBuffer transfer
+              const { width, height, buffer, metadata } = e.data;
+              const u8 = new Uint8ClampedArray(buffer);
+              const imgData = new ImageData(u8, width, height);
               
-              // Draw result to canvas to extract ImageData
-              const canvas = document.createElement('canvas');
-              canvas.width = bmp.width;
-              canvas.height = bmp.height;
-              const ctx = canvas.getContext('2d');
-              ctx?.drawImage(bmp, 0, 0);
+              setProcessedImage(imgData);
               
-              setProcessedImage(ctx?.getImageData(0,0, bmp.width, bmp.height) || null);
-              
-              if (e.data.metadata) {
-                  setSimMeta(e.data.metadata);
+              if (metadata) {
+                  setSimMeta(metadata);
               }
               
               setIsProcessing(false);
               setProgress(null);
-              // Clean up bitmap
-              bmp.close();
           } else {
               setError(e.data.error || "Unknown Error");
               setIsProcessing(false);

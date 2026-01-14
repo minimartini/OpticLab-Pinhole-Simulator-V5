@@ -1047,8 +1047,17 @@ self.onmessage = async (e) => {
           applySensorNoise(finalImageData, camera.iso);
       }
       
-      const resultBitmap = await createImageBitmap(finalImageData);
-      self.postMessage({ success: true, processed: resultBitmap, metadata: { method: usedMethod } }, [resultBitmap]);
+      // OPTIMIZATION: Transfer the underlying buffer instead of creating a heavy ImageBitmap
+      // This prevents Out-Of-Memory / Connection errors on large 2K/4K renders.
+      const resultBuffer = finalImageData.data.buffer;
+      
+      self.postMessage({ 
+          success: true, 
+          width: outWidth, 
+          height: outHeight, 
+          buffer: resultBuffer, 
+          metadata: { method: usedMethod } 
+      }, [resultBuffer]);
 
   } catch (err) {
       console.error(err);
