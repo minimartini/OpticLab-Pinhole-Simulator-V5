@@ -56,10 +56,8 @@ const AperturePreview: React.FC<AperturePreviewProps> = ({
   }, [aperture.type, aperture.maskImage]);
 
   // Helper to get drawing params
-  const getDrawParams = (canvas: HTMLCanvasElement, ap: ApertureConfig) => {
-      const rect = canvas.getBoundingClientRect();
-      const width = rect.width;
-      const height = rect.height;
+  // Now accepts dimensions to ensure consistency between input and render
+  const getDrawParams = (width: number, height: number, ap: ApertureConfig) => {
       const size = Math.min(width, height);
       
       let maxDimension = ap.diameter;
@@ -88,7 +86,7 @@ const AperturePreview: React.FC<AperturePreviewProps> = ({
       const scale = targetPx / safeDimension;
       
       const radiusPx = (safeDimension * scale) / 2;
-      return { width, height, scale, radiusPx, maxDimension };
+      return { scale, radiusPx };
   };
 
   // Animation Loop
@@ -113,31 +111,39 @@ const AperturePreview: React.FC<AperturePreviewProps> = ({
         const dpr = window.devicePixelRatio || 1;
         const rect = canvas.getBoundingClientRect();
         
-        // Ensure canvas size matches display size
-        if (canvas.width !== rect.width * dpr || canvas.height !== rect.height * dpr) {
-            canvas.width = rect.width * dpr;
-            canvas.height = rect.height * dpr;
+        // Calculate physical pixels
+        const physicalW = Math.round(rect.width * dpr);
+        const physicalH = Math.round(rect.height * dpr);
+
+        // Resize if needed
+        if (canvas.width !== physicalW || canvas.height !== physicalH) {
+            canvas.width = physicalW;
+            canvas.height = physicalH;
         }
         
-        ctx.resetTransform(); // Clear previous transforms
+        // Logical dimensions corresponding to the canvas buffer
+        const logicalW = physicalW / dpr;
+        const logicalH = physicalH / dpr;
+        
+        ctx.resetTransform(); 
         ctx.scale(dpr, dpr);
 
-        const centerX = rect.width / 2;
-        const centerY = rect.height / 2;
+        const centerX = logicalW / 2;
+        const centerY = logicalH / 2;
         
         // Background
         ctx.fillStyle = '#18181b'; 
-        ctx.fillRect(0, 0, rect.width, rect.height);
+        ctx.fillRect(0, 0, logicalW, logicalH);
         
         // Crosshair
         ctx.strokeStyle = '#27272a';
         ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.moveTo(0, centerY); ctx.lineTo(rect.width, centerY);
-        ctx.moveTo(centerX, 0); ctx.lineTo(centerX, rect.height);
+        ctx.moveTo(0, centerY); ctx.lineTo(logicalW, centerY);
+        ctx.moveTo(centerX, 0); ctx.lineTo(centerX, logicalH);
         ctx.stroke();
 
-        const { scale } = getDrawParams(canvas, renderAp);
+        const { scale } = getDrawParams(logicalW, logicalH, renderAp);
         
         ctx.translate(centerX, centerY);
         
@@ -145,15 +151,12 @@ const AperturePreview: React.FC<AperturePreviewProps> = ({
             const diameterPx = renderAp.diameter * scale;
             const radiusPx = diameterPx / 2;
             
-            // Draw Mask Logic (Simplified for preview)
             ctx.save();
             ctx.rotate((renderAp.rotation || 0) * Math.PI / 180);
-            
             ctx.shadowBlur = 15;
             ctx.shadowColor = 'rgba(14, 165, 233, 0.4)';
             ctx.drawImage(currentMask, -radiusPx, -radiusPx, diameterPx, diameterPx);
             ctx.shadowBlur = 0;
-            
             ctx.restore();
         } else {
              ctx.shadowBlur = 15;
@@ -169,20 +172,20 @@ const AperturePreview: React.FC<AperturePreviewProps> = ({
         // Scale Bar
         const barWidthPx = 1.0 * scale; 
         ctx.fillStyle = '#71717a';
-        ctx.fillRect(12, rect.height - 22, barWidthPx, 2);
+        ctx.fillRect(12, logicalH - 22, barWidthPx, 2);
         ctx.fillStyle = '#a1a1aa';
         ctx.font = '10px "JetBrains Mono", monospace';
         ctx.textAlign = 'left';
-        ctx.fillText(`1mm`, 12, rect.height - 28);
+        ctx.fillText(`1mm`, 12, logicalH - 28);
         
         if (renderAp.type === ApertureType.FREEFORM) {
             ctx.textAlign = 'right';
             ctx.fillStyle = isDrawingRef.current ? '#0ea5e9' : '#71717a';
-            ctx.fillText(isDrawingRef.current ? "DRAWING..." : "DRAW: CLICK & DRAG", rect.width - 12, 20);
+            ctx.fillText(isDrawingRef.current ? "DRAWING..." : "DRAW: CLICK & DRAG", logicalW - 12, 20);
         } else if (renderAp.type === ApertureType.CUSTOM) {
             ctx.textAlign = 'right';
             ctx.fillStyle = '#71717a';
-            ctx.fillText("CUSTOM IMPORT", rect.width - 12, 20);
+            ctx.fillText("CUSTOM IMPORT", logicalW - 12, 20);
         }
 
         animationFrameId = requestAnimationFrame(render);
@@ -193,7 +196,7 @@ const AperturePreview: React.FC<AperturePreviewProps> = ({
     return () => {
         cancelAnimationFrame(animationFrameId);
     };
-  }, []); // Run effect once to start loop. Refs handle updates.
+  }, []); 
 
   // Input Handling
   const getNormalizedPoint = (clientX: number, clientY: number) => {
@@ -201,16 +204,33 @@ const AperturePreview: React.FC<AperturePreviewProps> = ({
       if (!canvas) return null;
       
       const rect = canvas.getBoundingClientRect();
-      const x = clientX - rect.left;
-      const y = clientY - rect.top;
+      const dpr = window.devicePixelRatio || 1;
       
-      // Use current refs to calculate coordinate space
+      // Calculate logical dimensions to match Render Loop
+      const physicalW = Math.round(rect.width * dpr);
+      const physicalH = Math.round(rect.height * dpr);
+      const logicalW = physicalW / dpr;
+      const logicalH = physicalH / dpr;
+      
+      // Map mouse (relative to rect) to logical canvas coordinates
+      // This accounts for any sub-pixel scaling if rect.width * dpr was fractional
+      const rawX = clientX - rect.left;
+      const rawY = clientY - rect.top;
+      
+      const x = rawX * (logicalW / rect.width);
+      const y = rawY * (logicalH / rect.height);
+      
+      // Use current refs
       const ap = apertureRef.current;
-      const { width, height, scale } = getDrawParams(canvas, ap);
-      const radiusPx = (ap.diameter * scale) / 2;
+      const { scale } = getDrawParams(logicalW, logicalH, ap);
       
-      const nx = (x - width/2) / radiusPx;
-      const ny = (y - height/2) / radiusPx;
+      // Normalize to diameter space
+      // drawAperture uses: px = p.x * (diameter * scale / 2)
+      // So we normalize input by: (diameter * scale / 2)
+      const normalizationRadius = (ap.diameter * scale) / 2;
+      
+      const nx = (x - logicalW/2) / normalizationRadius;
+      const ny = (y - logicalH/2) / normalizationRadius;
       return {x: nx, y: ny};
   };
 
@@ -221,19 +241,14 @@ const AperturePreview: React.FC<AperturePreviewProps> = ({
       const pt = getNormalizedPoint(clientX, clientY);
       if (!pt) return;
       
-      // If buffer is not empty, insert a Break (NaN) to separate strokes
       if (drawingBufferRef.current.length > 0) {
           const last = drawingBufferRef.current[drawingBufferRef.current.length - 1];
-          // Check if last was already a break
           if (!isNaN(last.x)) {
                drawingBufferRef.current.push({x: NaN, y: NaN});
           }
       }
       
-      // Push the start point
       drawingBufferRef.current.push(pt);
-      
-      // Push it AGAIN to ensure a single click draws a dot (moveTo + lineTo)
       drawingBufferRef.current.push(pt);
   };
   
@@ -243,11 +258,10 @@ const AperturePreview: React.FC<AperturePreviewProps> = ({
       const pt = getNormalizedPoint(clientX, clientY);
       if (!pt) return;
       
-      // Distance check to avoid adding too many points
       const last = drawingBufferRef.current[drawingBufferRef.current.length - 1];
       if (last && !isNaN(last.x)) {
           const dist = Math.sqrt((pt.x - last.x)**2 + (pt.y - last.y)**2);
-          if (dist < 0.01) return; // Minimum travel threshold
+          if (dist < 0.01) return; 
       }
       
       drawingBufferRef.current.push(pt);
@@ -256,7 +270,6 @@ const AperturePreview: React.FC<AperturePreviewProps> = ({
   const handleEnd = () => {
       if (!isDrawingRef.current) return;
       isDrawingRef.current = false;
-      // Commit changes to React State
       if (onUpdateAperture) {
           onUpdateAperture({ customPath: [...drawingBufferRef.current] });
       }
