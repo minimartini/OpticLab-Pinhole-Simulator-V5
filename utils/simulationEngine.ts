@@ -1,4 +1,5 @@
 
+
 export const WORKER_SOURCE = `
 // --- CONSTANTS ---
 const ApertureType = {
@@ -111,17 +112,10 @@ const applySensorNoise = (data, iso) => {
         if (pixels[i+3] === 0) continue; 
 
         // Monochromatic Noise Calculation
-        // We generate a single random value for the pixel (Luminance noise)
-        // instead of separate R,G,B values (which creates Color noise).
         const n = randn_bm();
-
-        // Calculate Pixel Luminance (approximate)
         const luma = pixels[i] * 0.299 + pixels[i+1] * 0.587 + pixels[i+2] * 0.114;
-
-        // Signal Dependent Noise (Shot Noise scales with sqrt of signal)
         const noiseDelta = n * (readNoiseStdDev + Math.sqrt(luma) * shotNoiseFactor);
 
-        // Apply same delta to all channels to preserve Hue
         pixels[i]   = Math.min(255, Math.max(0, pixels[i]   + noiseDelta));
         pixels[i+1] = Math.min(255, Math.max(0, pixels[i+1] + noiseDelta));
         pixels[i+2] = Math.min(255, Math.max(0, pixels[i+2] + noiseDelta));
@@ -138,9 +132,12 @@ class ComplexArray {
 }
 
 const FFT = {
+    // 1D Transform
     transform: (out, inverse) => {
         const n = out.n;
         const bits = Math.log2(n);
+        
+        // Bit Reversal Permutation
         for (let i = 0; i < n; i++) {
             let rev = 0, val = i;
             for (let j = 0; j < bits; j++) { rev = (rev << 1) | (val & 1); val >>= 1; }
@@ -150,10 +147,13 @@ const FFT = {
                 out.real[rev] = tr; out.imag[rev] = ti;
             }
         }
+        
+        // Butterfly Operations
         for (let s = 1; s <= bits; s++) {
             const m = 1 << s, m2 = m >> 1;
             const theta = (inverse ? -2 : 2) * Math.PI / m;
             const wR_base = Math.cos(theta), wI_base = Math.sin(theta);
+            
             for (let k = 0; k < n; k += m) {
                 let wR = 1, wI = 0;
                 for (let j = 0; j < m2; j++) {
@@ -161,8 +161,10 @@ const FFT = {
                     const tR = wR * out.real[idx] - wI * out.imag[idx];
                     const tI = wR * out.imag[idx] + wI * out.real[idx];
                     const uR = out.real[k+j], uI = out.imag[k+j];
+                    
                     out.real[k+j] = uR + tR; out.imag[k+j] = uI + tI;
                     out.real[idx] = uR - tR; out.imag[idx] = uI - tI;
+                    
                     const nextWR = wR * wR_base - wI * wI_base;
                     wI = wR * wI_base + wI * wR_base; wR = nextWR;
                 }
@@ -172,47 +174,77 @@ const FFT = {
             for(let i=0; i<n; i++) { out.real[i] /= n; out.imag[i] /= n; }
         }
     },
+    
+    // 2D Transform (Memory Optimized: Reuses buffers)
     fft2D: (cArr, w, h, inverse) => {
+        // Process Rows
+        const row = new ComplexArray(w);
         for(let y=0; y<h; y++) {
-            const row = new ComplexArray(w);
             const off = y*w;
-            for(let x=0; x<w; x++) { row.real[x] = cArr.real[off+x]; row.imag[x] = cArr.imag[off+x]; }
+            for(let x=0; x<w; x++) { 
+                row.real[x] = cArr.real[off+x]; 
+                row.imag[x] = cArr.imag[off+x]; 
+            }
             FFT.transform(row, inverse);
-            for(let x=0; x<w; x++) { cArr.real[off+x] = row.real[x]; cArr.imag[off+x] = row.imag[x]; }
-        }
-        for(let x=0; x<w; x++) {
-            const col = new ComplexArray(h);
-            for(let y=0; y<h; y++) { col.real[y] = cArr.real[y*w+x]; col.imag[y] = cArr.imag[y*w+x]; }
-            FFT.transform(col, inverse);
-            for(let y=0; y<h; y++) { cArr.real[y*w+x] = col.real[y]; cArr.imag[y*w+x] = col.imag[y]; }
-        }
-    },
-    fftShift: (cArr, w, h) => {
-        const halfW = w >>> 1;
-        const halfH = h >>> 1;
-        const tempR = new Float32Array(w*h);
-        const tempI = new Float32Array(w*h);
-        for(let y=0; y<h; y++) {
-            for(let x=0; x<w; x++) {
-                const newX = (x + halfW) % w;
-                const newY = (y + halfH) % h;
-                const iOld = y*w + x;
-                const iNew = newY*w + newX;
-                tempR[iNew] = cArr.real[iOld];
-                tempI[iNew] = cArr.imag[iOld];
+            for(let x=0; x<w; x++) { 
+                cArr.real[off+x] = row.real[x]; 
+                cArr.imag[off+x] = row.imag[x]; 
             }
         }
-        cArr.real.set(tempR);
-        cArr.imag.set(tempI);
-    },
-    multiply: (a, b) => {
-        const n = a.n;
-        const res = new ComplexArray(n);
-        for(let i=0; i<n; i++) {
-            res.real[i] = a.real[i]*b.real[i] - a.imag[i]*b.imag[i];
-            res.imag[i] = a.real[i]*b.imag[i] + a.imag[i]*b.real[i];
+        
+        // Process Columns
+        const col = new ComplexArray(h);
+        for(let x=0; x<w; x++) {
+            for(let y=0; y<h; y++) { 
+                col.real[y] = cArr.real[y*w+x]; 
+                col.imag[y] = cArr.imag[y*w+x]; 
+            }
+            FFT.transform(col, inverse);
+            for(let y=0; y<h; y++) { 
+                cArr.real[y*w+x] = col.real[y]; 
+                cArr.imag[y*w+x] = col.imag[y]; 
+            }
         }
-        return res;
+    },
+    
+    // FFT Shift (Memory Optimized: In-place)
+    fftShift: (cArr, w, h) => {
+        // Assumption: w and h are even (powers of 2 in this app)
+        const halfW = w >>> 1;
+        const halfH = h >>> 1;
+        
+        // Swap Top-Left with Bottom-Right
+        for (let y = 0; y < halfH; y++) {
+            for (let x = 0; x < halfW; x++) {
+                const i1 = y * w + x;
+                const i4 = (y + halfH) * w + (x + halfW);
+                
+                const tR = cArr.real[i1]; const tI = cArr.imag[i1];
+                cArr.real[i1] = cArr.real[i4]; cArr.imag[i1] = cArr.imag[i4];
+                cArr.real[i4] = tR; cArr.imag[i4] = tI;
+            }
+        }
+        
+        // Swap Top-Right with Bottom-Left
+        for (let y = 0; y < halfH; y++) {
+            for (let x = halfW; x < w; x++) {
+                const i2 = y * w + x;
+                const i3 = (y + halfH) * w + (x - halfW);
+                
+                const tR = cArr.real[i2]; const tI = cArr.imag[i2];
+                cArr.real[i2] = cArr.real[i3]; cArr.imag[i2] = cArr.imag[i3];
+                cArr.real[i3] = tR; cArr.imag[i3] = tI;
+            }
+        }
+    },
+    
+    // Multiply (Memory Optimized: Writes to Output Buffer)
+    multiply: (a, b, out) => {
+        const n = a.n;
+        for(let i=0; i<n; i++) {
+            out.real[i] = a.real[i]*b.real[i] - a.imag[i]*b.imag[i];
+            out.imag[i] = a.real[i]*b.imag[i] + a.imag[i]*b.real[i];
+        }
     }
 };
 
@@ -878,11 +910,6 @@ self.onmessage = async (e) => {
                srcCtx.putImageData(simInput, 0, 0); 
                const srcData = srcCtx.getImageData(0,0,outWidth,outHeight).data;
                
-               // --- HDR PRE-PROCESSING ---
-               // Convert 8-bit input to linear float32 and apply HDR boost to highlights.
-               // We must apply the boost evenly to R, G, B based on the pixel's MAX intensity
-               // to preserve chromaticity (avoiding "Red Shift").
-               
                const hdrBuffer = new Float32Array(outWidth * outHeight * 3);
                const totalPx = outWidth * outHeight;
                
@@ -891,93 +918,81 @@ self.onmessage = async (e) => {
                
                for(let i=0; i<totalPx; i++) {
                    const idx = i*4;
-                   // 1. Normalize & Linearize (Gamma 2.2 approximate)
                    const r = Math.pow(srcData[idx] / 255.0, 2.2);
                    const g = Math.pow(srcData[idx+1] / 255.0, 2.2);
                    const b = Math.pow(srcData[idx+2] / 255.0, 2.2);
-                   
                    let boost = 1.0;
-                   
                    if (doHdr) {
-                       // Calculate Luminance or Max Channel for thresholding
                        const maxVal = Math.max(r, g, b);
                        if (maxVal > threshold) {
-                           // Scale factor: 0.0 at threshold, 1.0 at 1.0
                            const over = (maxVal - threshold) / (1.0 - threshold);
-                           // Linearly interpolate boost from 1.0 to hdrBoost
                            boost = 1.0 + (aperture.hdrBoost - 1.0) * over;
                        }
                    }
-                   
-                   // Apply uniform boost to all channels to preserve color ratio
                    hdrBuffer[i*3] = r * boost;
                    hdrBuffer[i*3+1] = g * boost;
                    hdrBuffer[i*3+2] = b * boost;
                }
 
-               // --- FFT CONVOLUTION ---
                const fftW = Math.pow(2, Math.ceil(Math.log2(outWidth)));
                const fftH = Math.pow(2, Math.ceil(Math.log2(outHeight)));
                const fftLen = fftW * fftH;
                
                const imgOffX = Math.floor((fftW - outWidth) / 2);
                const imgOffY = Math.floor((fftH - outHeight) / 2);
-               
-               // Read Border Mode Setting
                const borderMode = aperture.borderMode || 'REFLECT';
 
+               // Reuse buffers to avoid GC thrashing
+               const imgC = new ComplexArray(fftLen);
+               const kerC = new ComplexArray(fftLen);
+               const resC = new ComplexArray(fftLen);
+
                for (let c = 0; c < 3; c++) {
-                   const imgC = new ComplexArray(fftLen);
-                   const kerC = new ComplexArray(fftLen);
-                   
+                   // Populate imgC
                    for(let fy=0; fy<fftH; fy++) {
                        const yRaw = fy - imgOffY;
                        let y = yRaw;
                        let outOfBoundsY = false;
-                       
-                       // Border Y Handling
                        if (y < 0 || y >= outHeight) {
                            outOfBoundsY = true;
-                           if (borderMode === 'CLAMP') {
-                               y = Math.max(0, Math.min(outHeight - 1, y));
-                           } else if (borderMode === 'REFLECT') {
+                           if (borderMode === 'CLAMP') y = Math.max(0, Math.min(outHeight - 1, y));
+                           else if (borderMode === 'REFLECT') {
                                while (y < 0 || y >= outHeight) {
                                    if (y < 0) y = -y;
                                    if (y >= outHeight) y = 2 * outHeight - 2 - y; 
                                }
-                               y = Math.max(0, Math.min(outHeight - 1, y)); // Safety
+                               y = Math.max(0, Math.min(outHeight - 1, y));
                            } 
-                           // If ZERO, we handle inside inner loop
                        }
-
                        for(let fx=0; fx<fftW; fx++) {
                            const xRaw = fx - imgOffX;
                            let x = xRaw;
                            let outOfBoundsX = false;
-                           
-                           // Border X Handling
                            if (x < 0 || x >= outWidth) {
                                outOfBoundsX = true;
-                               if (borderMode === 'CLAMP') {
-                                   x = Math.max(0, Math.min(outWidth - 1, x));
-                               } else if (borderMode === 'REFLECT') {
+                               if (borderMode === 'CLAMP') x = Math.max(0, Math.min(outWidth - 1, x));
+                               else if (borderMode === 'REFLECT') {
                                    while (x < 0 || x >= outWidth) {
                                        if (x < 0) x = -x;
                                        if (x >= outWidth) x = 2 * outWidth - 2 - x;
                                    }
-                                   x = Math.max(0, Math.min(outWidth - 1, x)); // Safety
+                                   x = Math.max(0, Math.min(outWidth - 1, x));
                                }
                            }
-                           
+                           const idx = fy*fftW + fx;
                            if ((outOfBoundsY || outOfBoundsX) && borderMode === 'ZERO') {
-                               imgC.real[fy*fftW + fx] = 0;
+                               imgC.real[idx] = 0;
                            } else {
-                               // Read from pre-processed HDR buffer
-                               imgC.real[fy*fftW + fx] = hdrBuffer[(y*outWidth+x)*3 + c]; 
+                               imgC.real[idx] = hdrBuffer[(y*outWidth+x)*3 + c]; 
                            }
+                           imgC.imag[idx] = 0; // Ensure imaginary is clear
                        }
                    }
                    
+                   // Populate kerC
+                   // Zero out first as kernel is smaller than FFT usually? No, kernel buffer matches outWidth/Height
+                   // But FFT is padded.
+                   for(let i=0; i<fftLen; i++) { kerC.real[i] = 0; kerC.imag[i] = 0; }
                    for(let y=0; y<outHeight; y++) {
                        for(let x=0; x<outWidth; x++) {
                            const fi = (y + imgOffY)*fftW + (x + imgOffX);
@@ -988,7 +1003,9 @@ self.onmessage = async (e) => {
                    FFT.fftShift(kerC, fftW, fftH);
                    FFT.fft2D(imgC, fftW, fftH, false);
                    FFT.fft2D(kerC, fftW, fftH, false);
-                   const resC = FFT.multiply(imgC, kerC);
+                   
+                   FFT.multiply(imgC, kerC, resC); // Use buffer optimized multiply
+                   
                    FFT.fft2D(resC, fftW, fftH, true);
                    
                    for(let y=0; y<outHeight; y++) {
@@ -1010,14 +1027,10 @@ self.onmessage = async (e) => {
           let b = outputBuffer[i*3+2];
           
           if (aperture.toneMapping === 'REINHARD') {
-              // Reinhard Tone Mapping: x / (1 + x)
-              // This compresses dynamic range so highlights don't just clip
               r = r / (1.0 + r);
               g = g / (1.0 + g);
               b = b / (1.0 + b);
           } 
-          // If LINEAR (Default), we just pass through to clamping below
-          
           u8[i*4] = Math.min(255, Math.pow(r, 1/2.2) * 255);
           u8[i*4+1] = Math.min(255, Math.pow(g, 1/2.2) * 255);
           u8[i*4+2] = Math.min(255, Math.pow(b, 1/2.2) * 255);
@@ -1026,7 +1039,6 @@ self.onmessage = async (e) => {
       
       const finalImageData = new ImageData(u8, outWidth, outHeight);
 
-      // --- APPLY POST PROCESSING (Noise & Vignette) ---
       if (aperture.useVignetting) {
           applyVignetting(finalImageData, camera.focalLength, camera.sensorWidth);
       }
